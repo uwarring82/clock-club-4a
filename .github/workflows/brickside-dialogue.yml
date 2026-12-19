@@ -1,0 +1,97 @@
+name: Brickside German dialogue (one batch)
+on:
+  push:
+    branches: ['audio/brickside-de-20261219']
+    paths: ['.github/workflows/brickside-dialogue.yml']
+permissions: {}
+jobs:
+  record:
+    if: github.repository == 'uwarring82/clock-club-4a' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Record fixed lines with the German catalog voices
+        shell: python
+        env:
+          SPEECHIFY_API_KEY: ${{ secrets.SPEECHIFY_API_KEY }}
+        run: |
+          import base64, json, os, time, http.client
+          from pathlib import Path
+          lines = {
+            "bo-hallo": "Hallo, ich bin Bo! Was fehlt in unserer Stadt? Erzähl mir deine Idee oder wähle einen Bausatz.",
+            "mila-hallo": "Ich bin Mila, die Architektin. Ich zeichne deinen Plan. Welche Farbe und welcher Platz gefallen dir?",
+            "bo-notiert": "Hab ich notiert! Schau dir unseren Vorschlag an. Du kannst alles noch ändern.",
+            "mila-notiert": "Das habe ich mir aufgeschrieben. Schau dir den Plan an. Passt das so für dich?",
+            "bo-idee": "Ich habe deine Idee aufgeschrieben. Für heute haben wir diese vier Bausätze.",
+            "mila-idee": "Deine Idee steht im Notizbuch. Welchen von unseren vier Bausätzen möchtest du ausprobieren?",
+            "mila-treehouse": "Ein Baumhaus! Ich plane eine Leiter und eine Schaukel für dich ein.",
+            "mila-stage": "Eine Musikbühne! Wie wäre es mit bunten Scheinwerfern über der Bühne?",
+            "mila-garden": "Ein Blumengarten! Ich zeichne dir einen Bogen mit einem großen Schmetterling.",
+            "mila-ice": "Eine Eisdiele! Was hältst du von einer riesigen Eistüte auf dem Dach?",
+            "mila-plan": "Hier ist dein Bauplan. Dreh das Modell und schau es dir von allen Seiten an. Du entscheidest, wann wir bauen.",
+            "mila-ersetzen": "Hier steht schon etwas. Möchtest du es ersetzen oder einen anderen Platz aussuchen?",
+            "mila-aendern": "Klar, wir können den Plan ändern. Was wünschst du dir?",
+            "bo-bauen": "Los geht’s! Stein auf Stein.",
+            "bo-fertig": "Fertig! Schau dich um. Wie gefällt dir dein neues Bauwerk?",
+            "bo-buch": "Hier sind unsere Notizen. Was möchtest du dir noch einmal ansehen?",
+            "bo-zurueck": "Sollen wir den letzten Bau rückgängig machen?",
+            "bo-verwerfen": "Der Entwurf ist weg. Womit wollen wir weitermachen?"
+          }
+          voices = {"bo": "henrik-agent", "mila": "runa-agent"}
+          key = os.environ.get("SPEECHIFY_API_KEY")
+          if not key:
+              raise SystemExit("Speechify repository key is not configured.")
+          folder = Path("dialogue")
+          folder.mkdir()
+          used = 0
+          limit = 2000
+          def speak(clip, line):
+              global used
+              used += len(line)
+              if used > limit:
+                  return 0
+              payload = dict(input=line, voice_id=voices[clip.split("-")[0]],
+                             language="de-DE", model="simba-3.5", audio_format="mp3")
+              conn = http.client.HTTPSConnection("api.speechify.ai", timeout=65)
+              try:
+                  conn.request("POST", "/v1/audio/speech", json.dumps(payload).encode(),
+                               {"Content-Type": "application/json", "Authorization": "Bearer " + key})
+                  reply = conn.getresponse()
+                  if reply.status != 200:
+                      return reply.status
+                  result = json.load(reply)
+                  audio = base64.b64decode(result["audio_data"], validate=True)
+                  if result.get("audio_format") != "mp3" or len(audio) < 1500:
+                      return 0
+                  (folder / (clip + ".mp3")).write_bytes(audio)
+                  return 200
+              except (OSError, ValueError, KeyError, http.client.HTTPException):
+                  return 502
+              finally:
+                  conn.close()
+          assert sum(map(len, lines.values())) < limit
+          retry = []
+          for clip, line in lines.items():
+              status = speak(clip, line)
+              print(clip, status, flush=True)
+              if status in (401, 402, 403, 400, 422):
+                  raise SystemExit("Stopped before remaining lines. Check account or voice.")
+              if status != 200:
+                  retry.append(clip)
+              time.sleep(1.0)
+          for clip in retry:
+              if used + len(lines[clip]) > limit:
+                  break
+              time.sleep(4)
+              print(clip, speak(clip, lines[clip]), flush=True)
+          print("Requested characters", used)
+          if len(list(folder.glob("*.mp3"))) != len(lines):
+              raise SystemExit("Incomplete dialogue.")
+      - name: Save only audio, with no writes to the repository
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: brickside-dialogue-de
+          path: dialogue/*.mp3
+          retention-days: 3
+          if-no-files-found: error
